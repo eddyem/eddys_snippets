@@ -20,17 +20,18 @@
 
 #include "dictionary.h"
 
-int  open_modbus(const char *path, int baudrate);
+bool  open_modbus(const char *path, const char *format, int baudrate);
 void close_modbus();
-int  set_slave(int ID);
+bool  set_slave(int ID);
+int  get_slave();
 
-int read_coils(int nbytes, uint8_t *dest);
-int read_inputs(int nbytes, uint8_t *dest);
-int write_coils(int nbytes, const uint8_t *src);
-int write_coil(int index, int value);
+bool read_coils(int nbytes, uint8_t *dest);
+bool read_inputs(int nbytes, uint8_t *dest);
+bool write_coils(int nbytes, const uint8_t *src);
+bool write_coil(int index, int value);
 
-int read_entry(dicentry_t *entry);
-int write_entry(dicentry_t *entry);
+bool read_entry(dicentry_t *entry);
+bool write_entry(dicentry_t *entry);
 int write_regval(char **regval);
 int write_codeval(char **codeval);
 

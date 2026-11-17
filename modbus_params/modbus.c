@@ -18,6 +18,7 @@
 
 #include <inttypes.h>
 #include <modbus/modbus.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 #include <usefull_macros.h>
@@ -28,6 +29,9 @@
 
 #define MAX_READ_BITS   64
 #define MAX_WRITE_BITS  64
+
+// slave ID
+static atomic_int slaveID = 1;
 
 static modbus_t *modbus_ctx = NULL;
 static pthread_mutex_t modbus_mutex = PTHREAD_MUTEX_INITIALIZER;
@@ -44,35 +48,39 @@ void close_modbus(){
 }
 
 // read register and modify entry->reg; return FALSE if failed
-int read_entry(dicentry_t *entry){
-    if(!modbus_ctx) return FALSE;
+bool read_entry(dicentry_t *entry){
+    if(!modbus_ctx) return false;
     if(!entry){
         WARNX("NULL instead of entry");
-        return FALSE;
+        return false;
     }
-    int ret = TRUE;
+    bool ret = true;
     pthread_mutex_lock(&modbus_mutex);
-    if(modbus_read_registers(modbus_ctx, entry->reg, 1, &entry->value) < 0 &&
-        modbus_read_input_registers(modbus_ctx, entry->reg, 1, &entry->value) < 0){
+    int rc = modbus_read_registers(modbus_ctx, entry->reg, 1, &entry->value);
+    if(rc < 0){
+        modbus_flush(modbus_ctx);
+        rc = modbus_read_input_registers(modbus_ctx, entry->reg, 1, &entry->value);
+    }
+    if(rc < 0){
         WARNX("Can't read entry by reg %u", entry->reg);
-        ret = FALSE;
+        ret = false;
     }
     pthread_mutex_unlock(&modbus_mutex);
     return ret;
 }
 // write register value; FALSE - if failed or read-only
-int write_entry(dicentry_t *entry){
-    if(!modbus_ctx) return FALSE;
+bool write_entry(dicentry_t *entry){
+    if(!modbus_ctx) return false;
     if(!entry || entry->readonly){
         if(!entry) WARNX("NULL instead of entry");
         else WARNX("Can't write readonly entry %u", entry->reg);
-        return FALSE;
+        return false;
     }
-    int ret = TRUE;
+    bool ret = true;
     pthread_mutex_lock(&modbus_mutex);
     if(modbus_write_register(modbus_ctx, entry->reg, entry->value) < 0){
         WARNX("Error writing %u to %u", entry->value, entry->reg);
-        ret = FALSE;
+        ret = false;
     }
     pthread_mutex_unlock(&modbus_mutex);
     return ret;
@@ -108,7 +116,7 @@ int write_regval(char **regval){
 
 // write multiply regs by NULL-terminated array "keycode=val" (checking `keycode`); return amount of items written
 int write_codeval(char **codeval){
-    if(!chkdict()) return FALSE;
+    if(!chkdict()) return 0;
     int written = 0;
     dicentry_t entry = {0};
     while(*codeval){
@@ -143,11 +151,17 @@ int write_codeval(char **codeval){
     return written;
 }
 
-int open_modbus(const char *path, int baudrate){
-    int ret = FALSE;
+bool open_modbus(const char *path, const char *format, int baudrate){
+    if(!path || !format) return false;
+    bool ret = false;
+    if(strlen(format) != 3) return false; // linux doesn't support 1.5 stop bits
+    char parity = format[1];
+    int databits = format[0] - '0', stopbits = format[2] - '0';
+    DBG("Try to open modbus @%s with speed %d, parity: %c, %d data bits and %d stop bits",
+        path, baudrate, parity, databits, stopbits);
     if(modbus_ctx) close_modbus();
     pthread_mutex_lock(&modbus_mutex);
-    modbus_ctx = modbus_new_rtu(path, baudrate, 'N', 8, 1);
+    modbus_ctx = modbus_new_rtu(path, baudrate, parity, databits, stopbits);
     if(!modbus_ctx){
         WARNX("Can't open device %s @ %d", path, baudrate);
         goto rtn;
@@ -159,22 +173,28 @@ int open_modbus(const char *path, int baudrate){
         modbus_ctx = NULL;
         goto rtn;
     }
-    ret = TRUE;
+    ret = true;
 rtn:
     pthread_mutex_unlock(&modbus_mutex);
     return ret;
 }
 
-int set_slave(int ID){
-    int ret = TRUE;
-    if(!modbus_ctx) return FALSE;
+bool set_slave(int ID){
+    bool ret = true;
+    if(!modbus_ctx) return false;
     pthread_mutex_lock(&modbus_mutex);
+    modbus_flush(modbus_ctx); // flush modbus to clear trash
     if(modbus_set_slave(modbus_ctx, ID)){
         WARNX("Can't set slave ID to %d", ID);
-        ret = FALSE;
-    }
+        ret = false;
+    }else atomic_store(&slaveID, ID);
     pthread_mutex_unlock(&modbus_mutex);
     return ret;
+}
+
+int get_slave(){
+    int slave = atomic_load(&slaveID);
+    return slave;
 }
 
 // read dump register values (not checking in dict) and dump to stdout (not modifying dictionary)
@@ -213,61 +233,61 @@ void read_keycodes(char **keycodes){
     printf("\n");
 }
 
-int read_coils(int nbytes, uint8_t *dest){
+bool read_coils(int nbytes, uint8_t *dest){
     if(!modbus_ctx || !dest || nbytes < 1 || nbytes > MAX_READ_BITS / 8){
         WARNX("Bad coils read request");
-        return FALSE;
+        return false;
     }
-    int ret = TRUE;
+    bool ret = true;
     DBG("Try to read %d bits", nbytes * 8);
     pthread_mutex_lock(&modbus_mutex);
     if(modbus_read_bits(modbus_ctx, 0, nbytes * 8, dest) < 0){
         WARNX("Can't read coils");
-        ret = FALSE;
+        ret = false;
     }
     pthread_mutex_unlock(&modbus_mutex);
     return ret;
 }
 
-int read_inputs(int nbytes, uint8_t *dest){
+bool read_inputs(int nbytes, uint8_t *dest){
     if(!modbus_ctx || !dest || nbytes < 1 || nbytes > MAX_READ_BITS / 8){
         WARNX("Bad inputs read request");
-        return FALSE;
+        return false;
     }
-    int ret = TRUE;
+    bool ret = true;
     pthread_mutex_lock(&modbus_mutex);
     if(modbus_read_input_bits(modbus_ctx, 0, nbytes * 8, dest) < 0){
         WARNX("Can't read discrete inputs");
-        ret = FALSE;
+        ret = false;
     }
     pthread_mutex_unlock(&modbus_mutex);
     return ret;
 }
 
-int write_coils(int nbytes, const uint8_t *src){
+bool write_coils(int nbytes, const uint8_t *src){
     if(!modbus_ctx || !src || nbytes < 1 || nbytes > MAX_WRITE_BITS / 8){
         WARNX("Bad coils write request");
-        return FALSE;
+        return false;
     }
-    int ret = TRUE;
+    bool ret = true;
     pthread_mutex_lock(&modbus_mutex);
     if(modbus_write_bits(modbus_ctx, 0, nbytes * 8, src) < 0){
         WARNX("Can't write coils");
-        ret = FALSE;
+        ret = false;
     }
     pthread_mutex_unlock(&modbus_mutex);
     return ret;
 }
 
-int write_coil(int index, int value){
+bool write_coil(int index, int value){
     if(!modbus_ctx || index < 0 || index > MAX_WRITE_BITS - 1){
         WARNX("Bad coil write request");
-        return FALSE;
+        return false;
     }
-    int ret = TRUE;
+    bool ret = true;
     pthread_mutex_lock(&modbus_mutex);
     if(modbus_write_bit(modbus_ctx, index, value) < 0){
-        ret = FALSE;
+        ret = false;
         WARNX("Can't set coil %d to %d", index, value);
     }
     pthread_mutex_unlock(&modbus_mutex);

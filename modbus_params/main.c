@@ -32,6 +32,7 @@ typedef struct{
     int isunix;         // Unix-socket
     int inputs;         // number of bytes for discrete inputs
     int coils;          // number of bytes for coils
+    int clone;          // clone dictionary onto device
     char **read_keycodes;   // keycodes to dump into file
     char **writeregs;   // reg=val to write
     char **writecodes;  // keycode=val to write
@@ -43,6 +44,7 @@ typedef struct{
     char *aliasesfile;  // file with aliases
     char *device;       // serial device
     char *node;         // server port or path
+    char *portformat;   // serial port format
     int baudrate;       // baudrate
     double dTdump;      // dumping time interval (s)
 } parameters;
@@ -54,6 +56,7 @@ static parameters G = {
     .dTdump = 0.1,
     .inputs = 1,
     .coils = 1,
+    .portformat = "8N1",
 };
 
 static sl_option_t cmdlnopts[] = {
@@ -66,8 +69,10 @@ static sl_option_t cmdlnopts[] = {
     {"slave",       NEED_ARG,   NULL,   's',    arg_int,    APTR(&G.slave),     "slave ID (default: 1)"},
     {"device",      NEED_ARG,   NULL,   'd',    arg_string, APTR(&G.device),    "modbus device (default: /dev/ttyUSB0)"},
     {"baudrate",    NEED_ARG,   NULL,   'b',    arg_int,    APTR(&G.baudrate),  "modbus baudrate (default: 9600)"},
+    {"format",      NEED_ARG,   NULL,   'f',    arg_string, APTR(&G.portformat),"serial port format (default: 8N1)"},
     {"writer",      MULT_PAR,   NULL,   'w',    arg_string, APTR(&G.writeregs), "write new value to register (format: reg=val); multiply parameter"},
     {"writec",      MULT_PAR,   NULL,   'W',    arg_string, APTR(&G.writecodes),"write new value to register by keycode (format: keycode=val); multiply parameter"},
+    {"clone",       NO_ARGS,    NULL,   'C',    arg_int,    APTR(&G.clone),     "write all read-write dictionary entries (from -D) to device"},
     {"outdic",      NEED_ARG,   NULL,   'O',    arg_string, APTR(&G.outdic),    "output dictionary for full device dump by input dictionary registers"},
     {"readr",       MULT_PAR,   NULL,   'r',    arg_int,    APTR(&G.readregs),  "registers (by address) to read; multiply parameter"},
     {"readc",       MULT_PAR,   NULL,   'R',    arg_string, APTR(&G.readcodes), "registers (by keycodes, checked by dictionary) to read; multiply parameter"},
@@ -79,12 +84,15 @@ static sl_option_t cmdlnopts[] = {
     end_option
 };
 
+
+static bool isrunning = true;
 void signals(int sig){
-    if(sig > 0) WARNX("Exig with signal %d", sig);
-    close_modbus();
-    closedict();
-    closealiases();
-    exit(sig);
+    if(sig > 0){
+        WARNX("Exit with signal %d", sig);
+        signal(sig, SIG_IGN);
+    }
+    stop_server();
+    isrunning = false;
 }
 
 int main(int argc, char **argv){
@@ -92,8 +100,9 @@ int main(int argc, char **argv){
     sl_parseargs(&argc, &argv, cmdlnopts);
     if(G.help) sl_showhelp(-1, cmdlnopts);
     sl_loglevel_e lvl = G.verbose + LOGLEVEL_ERR;
-    set_verbose_level(lvl);
-    if(lvl >= LOGLEVEL_AMOUNT) lvl = LOGLEVEL_AMOUNT - 1;
+    set_verbose_level(&lvl);
+    // here we can also open log-file with given level
+
     if(!G.dicfile) WARNX("Dictionary is absent");
     else if(!opendict(G.dicfile)) signals(-1);
     DBG("dictionary %s opened", G.dicfile);
@@ -103,7 +112,7 @@ int main(int argc, char **argv){
     if(G.read_keycodes && !setdumppars(G.read_keycodes)) signals(-1);
     if(G.dumpfile) DBG("Dump file: %s", G.dumpfile);
     if(G.dumpfile && !opendumpfile(G.dumpfile)) signals(-1);
-    if(!open_modbus(G.device, G.baudrate)) signals(-1);
+    if(!open_modbus(G.device, G.portformat, G.baudrate)) signals(-1);
     if(!set_slave(G.slave)) signals(-1);
     signal(SIGTERM, signals); // kill (-15) - quit
     signal(SIGHUP, SIG_IGN);  // hup - ignore
@@ -113,13 +122,23 @@ int main(int argc, char **argv){
     if(G.writeregs){
         DBG("writeregs");
         green("Write user registers to slave %d\n", G.slave);
-        green("Total: %d written successfully", write_regval(G.writeregs));
+        green("Total: %d written successfully\n", write_regval(G.writeregs));
         fflush(stdout);
     }
     if(G.writecodes){
         DBG("writecodes");
         green("Write user registers coded by keycode to slave %d\n", G.slave);
-        green("Total: %d written successfully", write_codeval(G.writecodes));
+        green("Total: %d written successfully\n", write_codeval(G.writecodes));
+        fflush(stdout);
+    }
+    if(G.clone){
+        DBG("clone");
+        green("Write all read-write dictionary entries to slave %d\n", G.slave);
+        fflush(stdout);
+        int errors = 0;
+        int N = write_dict_entries(&errors);
+        if(N < 0) WARNX("Clone failed: dictionary is not opened");
+        else green("Clone done: written %d, errors %d\n", N, errors);
         fflush(stdout);
     }
     if(G.outdic){
@@ -140,10 +159,12 @@ int main(int argc, char **argv){
         set_io_sizes(G.inputs, G.coils);
         DBG("Create server");
         if(!runserver(G.node, G.isunix)) signals(-1); // this function exits only after server death
+    }else if(G.dumpfile){
+        green("Dump is running, wait for ctrl+C");
+        while(isrunning) usleep(100000);
     }
-    if(G.dumpfile){
-        DBG("Done, wait for ctrl+C");
-        while(1) usleep(100000);
-    }
+    close_modbus();
+    closedict();
+    closealiases();
     return 0;
 }

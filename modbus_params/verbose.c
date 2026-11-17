@@ -23,10 +23,12 @@
 
 static sl_loglevel_e verblvl = LOGLEVEL_WARN;
 
-void set_verbose_level(sl_loglevel_e level){
-    if(level >= LOGLEVEL_AMOUNT) level = LOGLEVEL_AMOUNT - 1;
-    else if(level < 0) level = 0;
-    verblvl = level;
+void set_verbose_level(sl_loglevel_e *level){
+    if(!level) return;
+    sl_loglevel_e l = *level;
+    if(l >= LOGLEVEL_AMOUNT) l = LOGLEVEL_AMOUNT - 1;
+    else if(l < 0) l = 0;
+    verblvl = *level = l;
 }
 
 void verbose(sl_loglevel_e lvl, const char *fmt, ...){

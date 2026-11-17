@@ -20,5 +20,5 @@
 
 #include <usefull_macros.h>
 
-void set_verbose_level(sl_loglevel_e level);
+void set_verbose_level(sl_loglevel_e *level);
 void verbose(sl_loglevel_e lvl, const char *fmt, ...);

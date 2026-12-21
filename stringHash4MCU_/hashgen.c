@@ -366,6 +366,6 @@ int main(int argc, char **argv){
     }
     if(hno == HASHFNO) WARNX("Can't find proper hash function");
     FREE(H);
-    sl_munmap(b);
+    sl_munmap(&b);
     return 0;
 }

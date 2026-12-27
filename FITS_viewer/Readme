@@ -1,0 +1,5 @@
+Simplest AI-generated FITS-viewer
+
+Dependencies: xlib, imlib2, cfitsio, wcslib.
+
+Just run at like `fitsview /path/to/dir` to see FITS-files. PgUp/PgDwn - move over files.
